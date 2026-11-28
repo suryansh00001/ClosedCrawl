@@ -1,0 +1,26 @@
+{
+  "name": "closedcrawl-selfhosted",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Free, self-hostable multiplayer context layer for coding agents",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "dev:api": "pnpm --filter @closedcrawl/api dev",
+    "dev:web": "pnpm --filter @closedcrawl/web dev",
+    "build": "pnpm --filter @closedcrawl/shared build && pnpm --filter @closedcrawl/db build && pnpm --filter @closedcrawl/storage build && pnpm --filter @closedcrawl/mcp-server build && pnpm --filter @closedcrawl/api build && pnpm --filter @closedcrawl/cli build && pnpm --filter @closedcrawl/web build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @closedcrawl/shared test && pnpm --filter @closedcrawl/db test && pnpm --filter @closedcrawl/api test && pnpm --filter @closedcrawl/cli test",
+    "db:migrate": "pnpm --filter @closedcrawl/db migrate",
+    "cli": "pnpm --filter @closedcrawl/cli start"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

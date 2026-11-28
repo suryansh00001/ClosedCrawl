@@ -1,0 +1,9 @@
+**/node_modules
+**/.next
+**/dist
+.git
+.env
+.env.local
+.closedcrawl-data
+*.log
+*.tsbuildinfo
