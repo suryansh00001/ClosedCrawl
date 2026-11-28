@@ -74,3 +74,9 @@ pnpm dev
 pnpm test
 pnpm typecheck
 ```
+
+---
+
+## Feature Parity & Known Gaps
+
+See [GAPS.md](./GAPS.md) for the full comparison against OpenCrawl, current limitations, VPS hardening checklist, and next-step roadmap.
