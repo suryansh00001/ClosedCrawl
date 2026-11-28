@@ -78,8 +78,46 @@ export const IngestBatchSchema = z.object({
 });
 export type IngestBatchInput = z.infer<typeof IngestBatchSchema>;
 
-export const SearchSourceSchema = z.enum(["all", "sessions", "board"]);
+export const SearchSourceSchema = z.enum(["all", "sessions", "board", "memories"]);
 export type SearchSource = z.infer<typeof SearchSourceSchema>;
+
+export const MemoryTypeSchema = z.enum([
+  "decision",
+  "convention",
+  "architecture",
+  "bugfix",
+  "handoff",
+  "fact",
+]);
+export type MemoryType = z.infer<typeof MemoryTypeSchema>;
+
+export const SaveMemorySchema = z.object({
+  id: z.string().uuid().optional(),
+  memoryKey: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[a-zA-Z0-9._:/-]+$/, "memoryKey must be alphanumeric with . _ : / -")
+    .optional(),
+  repoName: z.string().trim().max(255).optional(),
+  memoryType: MemoryTypeSchema.default("fact"),
+  title: z.string().trim().min(1).max(200),
+  contentMarkdown: z.string().trim().min(1).max(16000),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+  sourceAgent: z.string().max(100).optional(),
+  sourceSessionId: z.string().uuid().optional(),
+  pinned: z.boolean().default(false),
+});
+export type SaveMemoryInput = z.infer<typeof SaveMemorySchema>;
+
+export const RecallMemorySchema = z.object({
+  repo: z.string().trim().max(255).optional(),
+  q: z.string().trim().max(500).optional(),
+  memoryType: MemoryTypeSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+});
+export type RecallMemoryInput = z.infer<typeof RecallMemorySchema>;
 
 export const SearchQuerySchema = z.object({
   q: z.string().trim().min(1).max(500),
@@ -145,7 +183,7 @@ export interface ParsedSessionTranscript {
 
 export interface SearchHit {
   passageId: string;
-  source: "session" | "board";
+  source: "session" | "board" | "memory";
   score: number;
   matchType: "hybrid" | "fts" | "vector" | "trigram";
   snippet: string;
@@ -166,5 +204,14 @@ export interface SearchHit {
     channelSlug: string;
     authorName: string;
     authorAgent: string | null;
+  };
+  memory?: {
+    id: string;
+    title: string;
+    memoryType: MemoryType;
+    repoName: string | null;
+    pinned: boolean;
+    sourceAgent: string | null;
+    tags: string[];
   };
 }

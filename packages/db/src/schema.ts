@@ -196,4 +196,31 @@ CREATE TABLE IF NOT EXISTS uploaded_assets (
   size_bytes BIGINT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS memories (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  repo_name TEXT,
+  memory_key TEXT,
+  memory_type TEXT NOT NULL DEFAULT 'fact' CHECK (memory_type IN ('decision', 'convention', 'architecture', 'bugfix', 'handoff', 'fact')),
+  title TEXT NOT NULL,
+  content_markdown TEXT NOT NULL,
+  tags TEXT[] NOT NULL DEFAULT '{}',
+  source_agent TEXT,
+  source_session_id UUID REFERENCES sessions(id) ON DELETE SET NULL,
+  pinned BOOLEAN NOT NULL DEFAULT false,
+  tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', coalesce(title, '') || ' ' || coalesce(content_markdown, ''))) STORED,
+  embedding vector(1536),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_ws_key
+  ON memories (workspace_id, memory_key) WHERE memory_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_memories_ws_repo_pinned
+  ON memories (workspace_id, repo_name, pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memories_tsv ON memories USING GIN (tsv);
+CREATE INDEX IF NOT EXISTS idx_memories_trgm ON memories USING GIN (content_markdown gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_memories_embedding ON memories USING hnsw (embedding vector_cosine_ops);
 `;

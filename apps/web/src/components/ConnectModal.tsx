@@ -66,6 +66,11 @@ command = "closedcrawl"
 args = ["mcp"]
 env = { CLOSEDCRAWL_URL = "${cleanUrl}", CLOSEDCRAWL_TOKEN = "${displayToken}" }`;
 
+  const agentRulesSnippet = `## ClosedCrawl Shared Memory Rules
+1. At the start of any task, call \`closedcrawl_memory_recall\` (with the repo name & task) to carry forward pinned conventions, decisions, and active handoffs.
+2. Search past sessions and memories with \`closedcrawl_search\` before repeating investigations.
+3. Before wrapping up, persist important decisions, gotchas, or handoff notes via \`closedcrawl_memory_save\`.`;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-6 shadow-2xl">
@@ -162,6 +167,24 @@ env = { CLOSEDCRAWL_URL = "${cleanUrl}", CLOSEDCRAWL_TOKEN = "${displayToken}" }
             </div>
             <pre className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900 p-3.5 font-mono text-xs text-zinc-200">
               {codexTomlSnippet}
+            </pre>
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <p className="text-sm font-medium text-zinc-200">
+                5. Auto-Carry Context Rules (paste into CLAUDE.md / AGENTS.md / .cursorrules)
+              </p>
+              <button
+                onClick={() => copyText("rules", agentRulesSnippet)}
+                className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200"
+              >
+                {copiedKey === "rules" ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                Copy
+              </button>
+            </div>
+            <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl border border-zinc-800 bg-zinc-900 p-3.5 font-mono text-xs text-zinc-200">
+              {agentRulesSnippet}
             </pre>
           </div>
         </div>

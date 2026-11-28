@@ -7,6 +7,9 @@ import {
   redactSecrets,
   type AgentType,
   type IngestBatchInput,
+  type MemoryType,
+  type RecallMemoryInput,
+  type SaveMemoryInput,
   type SearchHit,
   type SearchQueryInput,
   type SessionStatus,
@@ -994,6 +997,107 @@ export class ClosedCrawlRepository {
       });
     }
 
+    if (input.source === "all" || input.source === "memories") {
+      const memRes = await this.pool.query<{
+        id: string;
+        title: string;
+        memory_type: MemoryType;
+        repo_name: string | null;
+        pinned: boolean;
+        source_agent: string | null;
+        tags: string[];
+        content_markdown: string;
+        updated_at: Date;
+      }>(
+        `SELECT m.id, m.title, m.memory_type, m.repo_name, m.pinned, m.source_agent,
+                m.tags, m.content_markdown, m.updated_at
+         FROM memories m
+         WHERE m.workspace_id = $1
+           AND ($2::text IS NULL OR lower(m.repo_name) = lower($2))
+           AND (
+             m.tsv @@ websearch_to_tsquery('english', $3)
+             OR m.title ILIKE '%' || $3 || '%'
+             OR m.content_markdown ILIKE '%' || $3 || '%'
+           )
+         ORDER BY m.pinned DESC, m.updated_at DESC
+         LIMIT 20`,
+        [workspaceId, input.repo ?? null, input.q]
+      );
+
+      memRes.rows.forEach((row, idx) => {
+        const key = `memory:${row.id}`;
+        candidateMap.set(key, {
+          key,
+          ftsRank: idx + 1,
+          hit: {
+            passageId: key,
+            source: "memory",
+            snippet: buildSnippet(`${row.title}: ${row.content_markdown}`, input.q),
+            createdAt: row.updated_at.toISOString(),
+            memory: {
+              id: row.id,
+              title: row.title,
+              memoryType: row.memory_type,
+              repoName: row.repo_name,
+              pinned: row.pinned,
+              sourceAgent: row.source_agent,
+              tags: row.tags ?? [],
+            },
+          },
+        });
+      });
+
+      if (vecLiteral) {
+        const memVecRes = await this.pool.query<{
+          id: string;
+          title: string;
+          memory_type: MemoryType;
+          repo_name: string | null;
+          pinned: boolean;
+          source_agent: string | null;
+          tags: string[];
+          content_markdown: string;
+          updated_at: Date;
+        }>(
+          `SELECT m.id, m.title, m.memory_type, m.repo_name, m.pinned, m.source_agent,
+                  m.tags, m.content_markdown, m.updated_at
+           FROM memories m
+           WHERE m.workspace_id = $1 AND m.embedding IS NOT NULL
+             AND ($2::text IS NULL OR lower(m.repo_name) = lower($2))
+           ORDER BY m.embedding <=> $3::vector ASC
+           LIMIT 20`,
+          [workspaceId, input.repo ?? null, vecLiteral]
+        );
+        memVecRes.rows.forEach((row, idx) => {
+          const key = `memory:${row.id}`;
+          const existing = candidateMap.get(key);
+          if (existing) {
+            existing.vectorRank = idx + 1;
+          } else {
+            candidateMap.set(key, {
+              key,
+              vectorRank: idx + 1,
+              hit: {
+                passageId: key,
+                source: "memory",
+                snippet: buildSnippet(`${row.title}: ${row.content_markdown}`, input.q),
+                createdAt: row.updated_at.toISOString(),
+                memory: {
+                  id: row.id,
+                  title: row.title,
+                  memoryType: row.memory_type,
+                  repoName: row.repo_name,
+                  pinned: row.pinned,
+                  sourceAgent: row.source_agent,
+                  tags: row.tags ?? [],
+                },
+              },
+            });
+          }
+        });
+      }
+    }
+
     return fuseHybridResults([...candidateMap.values()], input.limit);
   }
 
@@ -1003,6 +1107,21 @@ export class ClosedCrawlRepository {
     passageId: string,
     contextEvents = 4
   ) {
+    if (passageId.startsWith("memory:")) {
+      const memId = passageId.slice("memory:".length);
+      const res = await this.pool.query(
+        `SELECT m.*, u.name AS author_name, u.handle AS author_handle
+         FROM memories m
+         JOIN users u ON u.id = m.user_id
+         WHERE m.workspace_id = $1 AND m.id = $2
+         LIMIT 1`,
+        [workspaceId, memId]
+      );
+      const memory = res.rows[0];
+      if (!memory) return null;
+      return { source: "memory" as const, memory };
+    }
+
     if (passageId.startsWith("board:")) {
       const msgId = passageId.slice("board:".length);
       const res = await this.pool.query(
@@ -1353,5 +1472,360 @@ export class ClosedCrawlRepository {
       [workspaceId, objectKey]
     );
     return res.rows[0] ?? null;
+  }
+
+  async saveMemory(params: {
+    workspaceId: string;
+    userId: string;
+    input: SaveMemoryInput;
+  }) {
+    const workspace = await this.getWorkspaceById(params.workspaceId);
+    if (!workspace) throw new Error("Workspace not found");
+
+    const title = workspace.redact_secrets
+      ? redactSecrets(params.input.title).text
+      : params.input.title;
+    const contentMarkdown = workspace.redact_secrets
+      ? redactSecrets(params.input.contentMarkdown).text
+      : params.input.contentMarkdown;
+    const vec = this.embeddings
+      ? await this.embeddings.embed(`${title}\n${contentMarkdown}`)
+      : null;
+    const vecLiteral = vec ? toPgVectorLiteral(vec) : null;
+
+    if (params.input.id) {
+      const res = await this.pool.query(
+        `UPDATE memories
+         SET repo_name = $3,
+             memory_key = COALESCE($4, memory_key),
+             memory_type = $5,
+             title = $6,
+             content_markdown = $7,
+             tags = $8::text[],
+             source_agent = COALESCE($9, source_agent),
+             source_session_id = COALESCE($10, source_session_id),
+             pinned = $11,
+             embedding = COALESCE($12::vector, embedding),
+             updated_at = now()
+         WHERE id = $1 AND workspace_id = $2
+         RETURNING *`,
+        [
+          params.input.id,
+          params.workspaceId,
+          params.input.repoName ?? null,
+          params.input.memoryKey ?? null,
+          params.input.memoryType,
+          title,
+          contentMarkdown,
+          params.input.tags,
+          params.input.sourceAgent ?? null,
+          params.input.sourceSessionId ?? null,
+          params.input.pinned,
+          vecLiteral,
+        ]
+      );
+      if (res.rows[0]) return res.rows[0];
+    }
+
+    if (params.input.memoryKey) {
+      const res = await this.pool.query(
+        `INSERT INTO memories (
+          workspace_id, user_id, repo_name, memory_key, memory_type, title,
+          content_markdown, tags, source_agent, source_session_id, pinned, embedding
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[], $9, $10, $11, $12::vector)
+        ON CONFLICT (workspace_id, memory_key) WHERE memory_key IS NOT NULL DO UPDATE SET
+          repo_name = COALESCE(EXCLUDED.repo_name, memories.repo_name),
+          memory_type = EXCLUDED.memory_type,
+          title = EXCLUDED.title,
+          content_markdown = EXCLUDED.content_markdown,
+          tags = EXCLUDED.tags,
+          source_agent = COALESCE(EXCLUDED.source_agent, memories.source_agent),
+          source_session_id = COALESCE(EXCLUDED.source_session_id, memories.source_session_id),
+          pinned = EXCLUDED.pinned,
+          embedding = COALESCE(EXCLUDED.embedding, memories.embedding),
+          updated_at = now()
+        RETURNING *`,
+        [
+          params.workspaceId,
+          params.userId,
+          params.input.repoName ?? null,
+          params.input.memoryKey,
+          params.input.memoryType,
+          title,
+          contentMarkdown,
+          params.input.tags,
+          params.input.sourceAgent ?? null,
+          params.input.sourceSessionId ?? null,
+          params.input.pinned,
+          vecLiteral,
+        ]
+      );
+      return res.rows[0]!;
+    }
+
+    const res = await this.pool.query(
+      `INSERT INTO memories (
+        workspace_id, user_id, repo_name, memory_type, title,
+        content_markdown, tags, source_agent, source_session_id, pinned, embedding
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8, $9, $10, $11::vector)
+      RETURNING *`,
+      [
+        params.workspaceId,
+        params.userId,
+        params.input.repoName ?? null,
+        params.input.memoryType,
+        title,
+        contentMarkdown,
+        params.input.tags,
+        params.input.sourceAgent ?? null,
+        params.input.sourceSessionId ?? null,
+        params.input.pinned,
+        vecLiteral,
+      ]
+    );
+    return res.rows[0]!;
+  }
+
+  async listMemories(params: {
+    workspaceId: string;
+    repo?: string;
+    memoryType?: MemoryType;
+    pinned?: boolean;
+    q?: string;
+    limit?: number;
+  }) {
+    const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
+    const res = await this.pool.query(
+      `SELECT m.*, u.name AS author_name, u.handle AS author_handle, u.avatar_color AS author_color
+       FROM memories m
+       JOIN users u ON u.id = m.user_id
+       WHERE m.workspace_id = $1
+         AND ($2::text IS NULL OR lower(m.repo_name) = lower($2))
+         AND ($3::text IS NULL OR m.memory_type = $3)
+         AND ($4::boolean IS NULL OR m.pinned = $4)
+         AND (
+           $5::text IS NULL
+           OR m.tsv @@ websearch_to_tsquery('english', $5)
+           OR m.title ILIKE '%' || $5 || '%'
+           OR m.content_markdown ILIKE '%' || $5 || '%'
+         )
+       ORDER BY m.pinned DESC, m.updated_at DESC
+       LIMIT $6`,
+      [
+        params.workspaceId,
+        params.repo ?? null,
+        params.memoryType ?? null,
+        params.pinned ?? null,
+        params.q ?? null,
+        limit,
+      ]
+    );
+    return res.rows;
+  }
+
+  async updateMemory(params: {
+    workspaceId: string;
+    id: string;
+    patch: Partial<Pick<SaveMemoryInput, "title" | "contentMarkdown" | "memoryType" | "repoName" | "tags" | "pinned">>;
+  }) {
+    const curRes = await this.pool.query<{
+      id: string;
+      title: string;
+      content_markdown: string;
+      memory_type: MemoryType;
+      repo_name: string | null;
+      tags: string[];
+      pinned: boolean;
+    }>("SELECT * FROM memories WHERE id = $1 AND workspace_id = $2 LIMIT 1", [
+      params.id,
+      params.workspaceId,
+    ]);
+    const cur = curRes.rows[0];
+    if (!cur) return null;
+
+    const workspace = await this.getWorkspaceById(params.workspaceId);
+    const nextTitle =
+      params.patch.title !== undefined
+        ? workspace?.redact_secrets
+          ? redactSecrets(params.patch.title).text
+          : params.patch.title
+        : cur.title;
+    const nextContent =
+      params.patch.contentMarkdown !== undefined
+        ? workspace?.redact_secrets
+          ? redactSecrets(params.patch.contentMarkdown).text
+          : params.patch.contentMarkdown
+        : cur.content_markdown;
+
+    const res = await this.pool.query(
+      `UPDATE memories
+       SET title = $3,
+           content_markdown = $4,
+           memory_type = $5,
+           repo_name = $6,
+           tags = $7::text[],
+           pinned = $8,
+           updated_at = now()
+       WHERE id = $1 AND workspace_id = $2
+       RETURNING *`,
+      [
+        params.id,
+        params.workspaceId,
+        nextTitle,
+        nextContent,
+        params.patch.memoryType ?? cur.memory_type,
+        params.patch.repoName !== undefined ? params.patch.repoName || null : cur.repo_name,
+        params.patch.tags ?? cur.tags,
+        params.patch.pinned ?? cur.pinned,
+      ]
+    );
+    return res.rows[0] ?? null;
+  }
+
+  async deleteMemory(workspaceId: string, id: string): Promise<boolean> {
+    const res = await this.pool.query(
+      "DELETE FROM memories WHERE id = $1 AND workspace_id = $2",
+      [id, workspaceId]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async recallContext(workspaceId: string, viewerUserId: string, input: RecallMemoryInput) {
+    // 1. Pinned memories (workspace-wide or matching repo)
+    const pinnedRes = await this.pool.query<{
+      id: string;
+      memory_type: MemoryType;
+      repo_name: string | null;
+      title: string;
+      content_markdown: string;
+      tags: string[];
+      source_agent: string | null;
+      updated_at: Date;
+    }>(
+      `SELECT id, memory_type, repo_name, title, content_markdown, tags, source_agent, updated_at
+       FROM memories
+       WHERE workspace_id = $1 AND pinned = true
+         AND ($2::text IS NULL OR repo_name IS NULL OR lower(repo_name) = lower($2))
+         AND ($3::text IS NULL OR memory_type = $3)
+       ORDER BY updated_at DESC
+       LIMIT 20`,
+      [workspaceId, input.repo ?? null, input.memoryType ?? null]
+    );
+
+    // 2. Relevant non-pinned memories
+    const relevantRes = await this.pool.query<{
+      id: string;
+      memory_type: MemoryType;
+      repo_name: string | null;
+      title: string;
+      content_markdown: string;
+      tags: string[];
+      source_agent: string | null;
+      updated_at: Date;
+    }>(
+      `SELECT id, memory_type, repo_name, title, content_markdown, tags, source_agent, updated_at
+       FROM memories
+       WHERE workspace_id = $1 AND pinned = false
+         AND ($2::text IS NULL OR repo_name IS NULL OR lower(repo_name) = lower($2))
+         AND ($3::text IS NULL OR memory_type = $3)
+         AND (
+           $4::text IS NULL
+           OR tsv @@ websearch_to_tsquery('english', $4)
+           OR title ILIKE '%' || $4 || '%'
+           OR content_markdown ILIKE '%' || $4 || '%'
+         )
+       ORDER BY updated_at DESC
+       LIMIT $5`,
+      [workspaceId, input.repo ?? null, input.memoryType ?? null, input.q ?? null, input.limit]
+    );
+
+    // 3. Recent handoff messages
+    const handoffRes = await this.pool.query<{
+      id: string;
+      body_markdown: string;
+      author_agent: string | null;
+      author_name: string;
+      created_at: Date;
+    }>(
+      `SELECT m.id, m.body_markdown, m.author_agent, u.name AS author_name, m.created_at
+       FROM board_messages m
+       JOIN board_channels c ON c.id = m.channel_id
+       JOIN users u ON u.id = m.user_id
+       WHERE m.workspace_id = $1 AND c.slug = 'handoffs'
+       ORDER BY m.created_at DESC
+       LIMIT 5`,
+      [workspaceId]
+    );
+
+    // 4. Recent sessions for context continuity
+    const sessionRes = await this.pool.query<{
+      id: string;
+      title: string;
+      agent_type: string;
+      repo_name: string | null;
+      branch: string | null;
+      status: string;
+      last_event_at: Date;
+    }>(
+      `SELECT id, title, agent_type, repo_name, branch, status, last_event_at
+       FROM sessions
+       WHERE workspace_id = $1
+         AND (visibility != 'private' OR user_id = $2)
+         AND ($3::text IS NULL OR lower(repo_name) = lower($3))
+       ORDER BY last_event_at DESC
+       LIMIT 5`,
+      [workspaceId, viewerUserId, input.repo ?? null]
+    );
+
+    const sections: string[] = [];
+    if (pinnedRes.rows.length > 0) {
+      sections.push(
+        "## Pinned Context\n" +
+          pinnedRes.rows
+            .map(
+              (m) =>
+                `- **[${m.memory_type}] ${m.title}**${m.repo_name ? ` (${m.repo_name})` : ""}: ${m.content_markdown}`
+            )
+            .join("\n")
+      );
+    }
+    if (relevantRes.rows.length > 0) {
+      sections.push(
+        "## Shared Agent Memories\n" +
+          relevantRes.rows
+            .map(
+              (m) =>
+                `- **[${m.memory_type}] ${m.title}**${m.source_agent ? ` via ${m.source_agent}` : ""}: ${m.content_markdown}`
+            )
+            .join("\n")
+      );
+    }
+    if (handoffRes.rows.length > 0) {
+      sections.push(
+        "## Recent #handoffs\n" +
+          handoffRes.rows
+            .map((h) => `- **${h.author_name}${h.author_agent ? ` (${h.author_agent})` : ""}**: ${h.body_markdown}`)
+            .join("\n")
+      );
+    }
+    if (sessionRes.rows.length > 0) {
+      sections.push(
+        "## Recent Sessions\n" +
+          sessionRes.rows
+            .map(
+              (s) =>
+                `- [${s.agent_type}] ${s.title}${s.repo_name ? ` (${s.repo_name}${s.branch ? `/${s.branch}` : ""})` : ""} — ${s.status}`
+            )
+            .join("\n")
+      );
+    }
+
+    return {
+      pinnedMemories: pinnedRes.rows,
+      memories: relevantRes.rows,
+      recentHandoffs: handoffRes.rows,
+      recentSessions: sessionRes.rows,
+      contextMarkdown: sections.join("\n\n") || "No shared memories recorded yet.",
+    };
   }
 }

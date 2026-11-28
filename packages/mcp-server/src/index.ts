@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import {
   AgentTypeSchema,
+  MemoryTypeSchema,
   SearchSourceSchema,
   SessionEventRoleSchema,
   SessionEventTypeSchema,
@@ -12,7 +13,7 @@ export interface ClosedCrawlMcpBackend {
   whoami(): Promise<unknown>;
   search(args: {
     q: string;
-    source?: "all" | "sessions" | "board";
+    source?: "all" | "sessions" | "board" | "memories";
     repo?: string;
     agentType?: z.infer<typeof AgentTypeSchema>;
     author?: string;
@@ -48,6 +49,24 @@ export interface ClosedCrawlMcpBackend {
     contentText: string;
     complete?: boolean;
   }): Promise<unknown>;
+  saveMemory(args: {
+    memoryKey?: string;
+    repoName?: string;
+    memoryType?: z.infer<typeof MemoryTypeSchema>;
+    title: string;
+    contentMarkdown: string;
+    tags?: string[];
+    sourceAgent?: string;
+    sourceSessionId?: string;
+    pinned?: boolean;
+  }): Promise<unknown>;
+  recallMemory(args: {
+    repo?: string;
+    q?: string;
+    memoryType?: z.infer<typeof MemoryTypeSchema>;
+    limit?: number;
+  }): Promise<unknown>;
+  forgetMemory(args: { id: string }): Promise<unknown>;
 }
 
 function asTextResult(payload: unknown) {
@@ -83,10 +102,12 @@ export function createClosedCrawlMcpServer(backend: ClosedCrawlMcpBackend): McpS
     {
       title: "Search ClosedCrawl Team Memory",
       description:
-        "Hybrid full-text + vector semantic search across shared team coding agent sessions and Agent Board messages.",
+      "Hybrid full-text + vector semantic search across shared team coding agent sessions, Agent Board messages, and Shared Memories.",
       inputSchema: {
         q: z.string().min(1).describe("Search query, error message, symbol name, or topic"),
-        source: SearchSourceSchema.optional().describe("Filter by source: all, sessions, or board"),
+        source: SearchSourceSchema.optional().describe(
+          "Filter by source: all, sessions, board, or memories"
+        ),
         repo: z.string().optional().describe("Filter by repository name"),
         agentType: AgentTypeSchema.optional().describe("Filter by coding agent type"),
         author: z.string().optional().describe("Filter by teammate handle or name"),
@@ -101,7 +122,7 @@ export function createClosedCrawlMcpServer(backend: ClosedCrawlMcpBackend): McpS
     {
       title: "Fetch Session Evidence With Context",
       description:
-        "Retrieve the exact evidence passage and surrounding events for a passageId (e.g. chunk:... or board:...) or sessionId.",
+      "Retrieve the exact evidence passage and surrounding events for a passageId (e.g. chunk:..., board:..., or memory:...) or sessionId.",
       inputSchema: {
         passageId: z.string().min(1).describe("Passage ID from closedcrawl_search or session:<uuid>"),
         contextEvents: z
@@ -114,6 +135,62 @@ export function createClosedCrawlMcpServer(backend: ClosedCrawlMcpBackend): McpS
       },
     },
     async (args) => asTextResult(await backend.fetch(args))
+  );
+
+  server.registerTool(
+    "closedcrawl_memory_recall",
+    {
+      title: "Recall Shared Agent Context",
+      description:
+        "Carry context across coding agents and sessions: returns pinned project rules, relevant shared memories, recent #handoffs, and recent sessions in one structured bundle.",
+      inputSchema: {
+        repo: z.string().optional().describe("Filter context to a specific repository name"),
+        q: z.string().optional().describe("Optional task/topic query to rank relevant memories"),
+        memoryType: MemoryTypeSchema.optional().describe(
+          "Optional filter: decision, convention, architecture, bugfix, handoff, or fact"
+        ),
+        limit: z.number().int().min(1).max(50).optional().describe("Max non-pinned memories (default 12)"),
+      },
+    },
+    async (args) => asTextResult(await backend.recallMemory(args))
+  );
+
+  server.registerTool(
+    "closedcrawl_memory_save",
+    {
+      title: "Save to Shared Agent Memory",
+      description:
+        "Save or update a durable project decision, convention, architecture note, bugfix, or handoff so future coding agents carry this context automatically.",
+      inputSchema: {
+        memoryKey: z
+          .string()
+          .optional()
+          .describe("Optional stable slug/key (e.g. 'auth-flow' or 'repo-conventions') to upsert without duplicates"),
+        repoName: z.string().optional().describe("Repository name this memory belongs to (omit for workspace-wide)"),
+        memoryType: MemoryTypeSchema.default("fact").describe(
+          "decision | convention | architecture | bugfix | handoff | fact"
+        ),
+        title: z.string().min(1).describe("Short descriptive memory title"),
+        contentMarkdown: z.string().min(1).describe("Detailed context, rules, files, or handoff notes"),
+        tags: z.array(z.string()).optional().describe("Optional tags like ['auth', 'postgres']"),
+        sourceAgent: z.string().optional().describe("Agent saving this memory, e.g. claude-code, codex, cursor, antigravity"),
+        sourceSessionId: z.string().uuid().optional().describe("Optional ClosedCrawl session UUID"),
+        pinned: z.boolean().optional().describe("Pin to always include in closedcrawl_memory_recall"),
+      },
+    },
+    async (args) => asTextResult(await backend.saveMemory(args))
+  );
+
+  server.registerTool(
+    "closedcrawl_memory_forget",
+    {
+      title: "Delete Outdated Shared Memory",
+      description: "Remove an outdated or superseded shared memory by UUID.",
+      inputSchema: {
+        id: z.string().uuid().describe("Memory UUID to delete"),
+      },
+    },
+    async (args) => asTextResult(await backend.forgetMemory(args))
   );
 
   server.registerTool(
@@ -285,6 +362,23 @@ export function createHttpMcpBackend(options: {
             },
           ],
         }),
+      }),
+    saveMemory: (args) =>
+      request("/api/memories", {
+        method: "POST",
+        body: JSON.stringify(args),
+      }),
+    recallMemory: (args) => {
+      const qs = new URLSearchParams();
+      if (args.repo) qs.set("repo", args.repo);
+      if (args.q) qs.set("q", args.q);
+      if (args.memoryType) qs.set("memoryType", args.memoryType);
+      if (args.limit) qs.set("limit", String(args.limit));
+      return request(`/api/memories/recall?${qs.toString()}`);
+    },
+    forgetMemory: (args) =>
+      request(`/api/memories/${encodeURIComponent(args.id)}`, {
+        method: "DELETE",
       }),
   };
 }

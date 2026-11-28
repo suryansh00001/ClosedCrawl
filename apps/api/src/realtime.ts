@@ -7,7 +7,8 @@ export type BroadcastEvent =
   | { type: "session.updated"; workspaceId: string; payload: unknown }
   | { type: "session.event"; workspaceId: string; sessionId: string; payload: unknown }
   | { type: "session.comment"; workspaceId: string; sessionId: string; payload: unknown }
-  | { type: "board.message"; workspaceId: string; channelSlug: string; payload: unknown };
+  | { type: "board.message"; workspaceId: string; channelSlug: string; payload: unknown }
+  | { type: "memory.updated"; workspaceId: string; payload: unknown };
 
 interface ClientEntry {
   socket: RealtimeSocket;

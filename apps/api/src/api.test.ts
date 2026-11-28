@@ -13,6 +13,7 @@ function createFakeRepo(): ApiRepo {
   const sessions = new Map<string, any>();
   const channels = new Map<string, any>();
   const messages: any[] = [];
+  const memories = new Map<string, any>();
   let idSeq = 1;
   const uuid = () => `00000000-0000-4000-8000-${String(idSeq++).padStart(12, "0")}`;
 
@@ -269,6 +270,61 @@ function createFakeRepo(): ApiRepo {
     async getUploadedAsset() {
       return null;
     },
+    async saveMemory(params) {
+      const existing = params.input.memoryKey
+        ? [...memories.values()].find(
+            (m) => m.workspace_id === params.workspaceId && m.memory_key === params.input.memoryKey
+          )
+        : undefined;
+      const rec = {
+        id: existing?.id ?? uuid(),
+        workspace_id: params.workspaceId,
+        user_id: params.userId,
+        repo_name: params.input.repoName ?? null,
+        memory_key: params.input.memoryKey ?? null,
+        memory_type: params.input.memoryType,
+        title: params.input.title,
+        content_markdown: params.input.contentMarkdown,
+        tags: params.input.tags ?? [],
+        source_agent: params.input.sourceAgent ?? null,
+        pinned: params.input.pinned ?? false,
+        updated_at: new Date(),
+      };
+      memories.set(rec.id, rec);
+      return rec;
+    },
+    async listMemories(params) {
+      return [...memories.values()].filter((m) => m.workspace_id === params.workspaceId);
+    },
+    async updateMemory(params) {
+      const m = memories.get(params.id);
+      if (!m || m.workspace_id !== params.workspaceId) return null;
+      Object.assign(m, {
+        title: params.patch.title ?? m.title,
+        content_markdown: params.patch.contentMarkdown ?? m.content_markdown,
+        pinned: params.patch.pinned ?? m.pinned,
+      });
+      return m;
+    },
+    async deleteMemory(wsId, id) {
+      const m = memories.get(id);
+      if (!m || m.workspace_id !== wsId) return false;
+      return memories.delete(id);
+    },
+    async recallContext(wsId, _uid, input) {
+      const all = [...memories.values()].filter(
+        (m) =>
+          m.workspace_id === wsId &&
+          (!input.repo || !m.repo_name || m.repo_name.toLowerCase() === input.repo.toLowerCase())
+      );
+      return {
+        pinnedMemories: all.filter((m) => m.pinned),
+        memories: all.filter((m) => !m.pinned),
+        recentHandoffs: [],
+        recentSessions: [],
+        contextMarkdown: all.map((m) => `- ${m.title}: ${m.content_markdown}`).join("\n"),
+      };
+    },
   };
 }
 
@@ -380,6 +436,45 @@ describe("@closedcrawl/api", () => {
     });
     expect(mcpRes.statusCode).toBe(200);
     expect(mcpRes.body).toContain("Core Team");
+
+    // 7. Test Shared Agent Memory save & recall over MCP + REST
+    const memSaveRes = await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: {
+        authorization: `Bearer ${rawPat}`,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+      },
+      payload: {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "closedcrawl_memory_save",
+          arguments: {
+            memoryKey: "auth-pattern",
+            repoName: "closedcrawl",
+            memoryType: "architecture",
+            title: "Token auth prefix",
+            contentMarkdown: "Always validate cc_pat_ bearer tokens via SHA-256 hash lookup.",
+            pinned: true,
+            sourceAgent: "claude-code",
+          },
+        },
+      },
+    });
+    expect(memSaveRes.statusCode).toBe(200);
+    expect(memSaveRes.body).toContain("Token auth prefix");
+
+    const recallRes = await app.inject({
+      method: "GET",
+      url: "/api/memories/recall?repo=closedcrawl",
+      headers: { authorization: `Bearer ${rawPat}` },
+    });
+    expect(recallRes.statusCode).toBe(200);
+    expect(recallRes.json().pinnedMemories).toHaveLength(1);
+    expect(recallRes.json().contextMarkdown).toContain("cc_pat_");
 
     await app.close();
   });

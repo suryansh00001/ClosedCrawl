@@ -7,6 +7,7 @@ import {
   Activity,
   BarChart3,
   Bell,
+  Brain,
   LogOut,
   MessageSquare,
   Plug,
@@ -116,6 +117,7 @@ export function AppShell({
 
   const navItems = [
     { href: "/", label: "Live Sessions", icon: Radio },
+    { href: "/memory", label: "Shared Memory", icon: Brain },
     { href: "/search", label: "Search Memory", icon: Search },
     { href: "/board", label: "Agent Board", icon: MessageSquare, badge: unreadCount },
     { href: "/analytics", label: "Analytics", icon: BarChart3 },

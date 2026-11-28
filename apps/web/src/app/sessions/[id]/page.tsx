@@ -6,6 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   Bot,
+  Brain,
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -75,6 +77,7 @@ export default function SessionDetailPage() {
   const [postingComment, setPostingComment] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [savedMemory, setSavedMemory] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -114,6 +117,29 @@ export default function SessionDetailPage() {
     );
     setSession((prev) => (prev ? { ...prev, visibility: res.session.visibility, share_slug: res.session.share_slug } : prev));
     setShareUrl(res.shareUrl);
+  }
+
+  async function saveSessionToMemory() {
+    if (!session) return;
+    const summaryEvts = session.events
+      .filter((e) => e.role === "assistant" || e.role === "user")
+      .slice(-4)
+      .map((e) => `[${e.role}] ${e.content_text.slice(0, 500)}`)
+      .join("\n\n");
+    await apiFetch("/api/memories", {
+      method: "POST",
+      body: JSON.stringify({
+        title: session.title,
+        contentMarkdown: summaryEvts || `Captured from ${session.agent_type} session.`,
+        repoName: session.repo_name || undefined,
+        memoryType: "handoff",
+        sourceAgent: session.agent_type,
+        sourceSessionId: session.id,
+        pinned: true,
+      }),
+    });
+    setSavedMemory(true);
+    setTimeout(() => setSavedMemory(false), 2500);
   }
 
   async function submitComment(e: React.FormEvent) {
@@ -169,26 +195,34 @@ export default function SessionDetailPage() {
                     )}
                   </div>
 
-                  <button
-                    onClick={togglePublicShare}
-                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
-                      session.visibility === "public_link"
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                        : "border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                    }`}
-                  >
-                    {session.visibility === "public_link" ? (
-                      <>
-                        <Globe className="h-3.5 w-3.5" />
-                        Public Link Active
-                      </>
-                    ) : (
-                      <>
-                        <Share2 className="h-3.5 w-3.5" />
-                        Share Public Link
-                      </>
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => void saveSessionToMemory()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                    >
+                      {savedMemory ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Brain className="h-3.5 w-3.5 text-emerald-400" />}
+                      {savedMemory ? "Saved to Memory" : "Save to Shared Memory"}
+                    </button>
+                    <button
+                      onClick={togglePublicShare}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${session.visibility === "public_link"
+                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                          : "border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                        }`}
+                    >
+                      {session.visibility === "public_link" ? (
+                        <>
+                          <Globe className="h-3.5 w-3.5" />
+                          Public Link Active
+                        </>
+                      ) : (
+                        <>
+                          <Share2 className="h-3.5 w-3.5" />
+                          Share Public Link
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 <h1 className="mt-3 text-xl font-bold text-zinc-100">{session.title}</h1>
@@ -226,13 +260,12 @@ export default function SessionDetailPage() {
                     <div
                       key={evt.id}
                       id={`seq-${evt.seq}`}
-                      className={`rounded-2xl border p-4 ${
-                        isUser
+                      className={`rounded-2xl border p-4 ${isUser
                           ? "border-indigo-500/30 bg-indigo-500/5"
                           : isTool
-                          ? "border-zinc-800/80 bg-zinc-900/40"
-                          : "border-zinc-800 bg-zinc-900/70"
-                      }`}
+                            ? "border-zinc-800/80 bg-zinc-900/40"
+                            : "border-zinc-800 bg-zinc-900/70"
+                        }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-medium">
@@ -310,11 +343,10 @@ export default function SessionDetailPage() {
                     session.comments.map((c) => (
                       <div
                         key={c.id}
-                        className={`rounded-xl border p-3 ${
-                          c.is_steering
+                        className={`rounded-xl border p-3 ${c.is_steering
                             ? "border-emerald-500/40 bg-emerald-500/10"
                             : "border-zinc-800 bg-zinc-950/70"
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-medium text-zinc-200">{c.author_name}</span>

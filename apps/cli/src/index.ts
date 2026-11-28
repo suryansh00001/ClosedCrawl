@@ -339,8 +339,8 @@ collect
 
 program
   .command("search <query>")
-  .description("Search team sessions and Agent Board history")
-  .option("--source <source>", "all | sessions | board", "all")
+  .description("Search team sessions, Agent Board history, and Shared Memory")
+  .option("--source <source>", "all | sessions | board | memories", "all")
   .option("--repo <repo>", "Filter by repo name")
   .option("--agent <agentType>", "Filter by agent type")
   .option("--limit <n>", "Max hits", "15")
@@ -437,6 +437,127 @@ board
       }),
     });
     console.log(JSON.stringify(res, null, 2));
+  });
+
+const memory = program
+  .command("memory")
+  .description("Manage persistent Shared Agent Memory so coding agents carry context across sessions");
+
+memory
+  .command("recall")
+  .description("Fetch pinned context, relevant shared memories, and recent handoffs for an agent")
+  .option("--repo <repo>", "Filter to a specific repository name")
+  .option("--q <query>", "Task or topic query")
+  .option("--type <memoryType>", "decision | convention | architecture | bugfix | handoff | fact")
+  .option("--limit <n>", "Max non-pinned memories", "12")
+  .option("--json", "Output JSON")
+  .action(async (opts: Record<string, string | boolean | undefined>) => {
+    const cfg = await requireConfig();
+    const qs = new URLSearchParams();
+    if (opts.repo) qs.set("repo", String(opts.repo));
+    if (opts.q) qs.set("q", String(opts.q));
+    if (opts.type) qs.set("memoryType", String(opts.type));
+    if (opts.limit) qs.set("limit", String(opts.limit));
+    const res = await apiRequest<{ contextMarkdown: string }>(
+      cfg,
+      `/api/memories/recall?${qs.toString()}`
+    );
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(res.contextMarkdown);
+  });
+
+memory
+  .command("list")
+  .description("List shared agent memories")
+  .option("--repo <repo>", "Filter by repo name")
+  .option("--type <memoryType>", "Filter by memory type")
+  .option("--pinned", "Show only pinned memories")
+  .option("--json", "Output JSON")
+  .action(async (opts: Record<string, string | boolean | undefined>) => {
+    const cfg = await requireConfig();
+    const qs = new URLSearchParams();
+    if (opts.repo) qs.set("repo", String(opts.repo));
+    if (opts.type) qs.set("memoryType", String(opts.type));
+    if (opts.pinned) qs.set("pinned", "true");
+    const res = await apiRequest<{
+      memories: Array<{
+        id: string;
+        memory_type: string;
+        repo_name: string | null;
+        title: string;
+        pinned: boolean;
+        updated_at: string;
+      }>;
+    }>(cfg, `/api/memories?${qs.toString()}`);
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    for (const m of res.memories) {
+      console.log(
+        `${m.pinned ? "[PIN] " : ""}[${m.memory_type}] ${m.title}${m.repo_name ? ` (${m.repo_name})` : ""} — ${m.id}`
+      );
+    }
+  });
+
+memory
+  .command("save <title> <content>")
+  .description("Save or update a shared agent memory")
+  .option("--repo <repo>", "Repository name")
+  .option("--type <memoryType>", "decision | convention | architecture | bugfix | handoff | fact", "fact")
+  .option("--key <memoryKey>", "Stable key for idempotent upserts")
+  .option("--tags <tags>", "Comma-separated tags")
+  .option("--agent <name>", "Source agent label")
+  .option("--pin", "Pin to always include in memory recall")
+  .option("--json", "Output JSON")
+  .action(async (title: string, content: string, opts: Record<string, string | boolean | undefined>) => {
+    const cfg = await requireConfig();
+    const tags = opts.tags
+      ? String(opts.tags)
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean)
+      : [];
+    const res = await apiRequest(cfg, "/api/memories", {
+      method: "POST",
+      body: JSON.stringify({
+        title,
+        contentMarkdown: content,
+        repoName: opts.repo,
+        memoryType: String(opts.type || "fact"),
+        memoryKey: opts.key,
+        tags,
+        sourceAgent: opts.agent || "cli",
+        pinned: Boolean(opts.pin),
+      }),
+    });
+    console.log(JSON.stringify(res, null, 2));
+  });
+
+memory
+  .command("delete <id>")
+  .description("Delete a shared memory by UUID")
+  .action(async (id: string) => {
+    const cfg = await requireConfig();
+    await apiRequest(cfg, `/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" });
+    console.log(`Deleted memory ${id}`);
+  });
+
+memory
+  .command("rules")
+  .description("Print CLAUDE.md / AGENTS.md / .cursorrules snippet so agents automatically carry shared memory")
+  .action(() => {
+    console.log(
+      [
+        "## ClosedCrawl Shared Memory Rules",
+        "1. At the start of any task, call `closedcrawl_memory_recall` (passing the current repo name and task topic) to carry over pinned conventions, decisions, and handoff state.",
+        "2. Search prior team discoveries with `closedcrawl_search` and pull surrounding context with `closedcrawl_fetch` before repeating debugging work.",
+        "3. Before finishing, save key architectural choices, non-obvious fixes, or handoff status using `closedcrawl_memory_save` (with a stable `memoryKey` when updating an existing topic).",
+      ].join("\n")
+    );
   });
 
 program

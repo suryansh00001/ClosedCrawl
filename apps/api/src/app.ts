@@ -13,6 +13,9 @@ import {
   CreateCommentSchema,
   FetchEvidenceSchema,
   IngestBatchSchema,
+  MemoryTypeSchema,
+  RecallMemorySchema,
+  SaveMemorySchema,
   SearchQuerySchema,
   SessionStatusSchema,
   SessionVisibilitySchema,
@@ -74,6 +77,11 @@ export type ApiRepo = Pick<
   | "getWorkspaceAnalytics"
   | "recordUploadedAsset"
   | "getUploadedAsset"
+  | "saveMemory"
+  | "listMemories"
+  | "updateMemory"
+  | "deleteMemory"
+  | "recallContext"
 >;
 
 export interface AppConfig {
@@ -711,6 +719,95 @@ export async function buildApp(config: AppConfig): Promise<{
     return reply.send(Buffer.from(obj.body));
   });
 
+  // Shared Agent Memory (persistent cross-agent context)
+  app.get("/api/memories", async (req, reply) => {
+    const auth = await requireAuth(req, reply);
+    if (!auth) return;
+    const query = z
+      .object({
+        repo: z.string().optional(),
+        memoryType: MemoryTypeSchema.optional(),
+        pinned: z
+          .enum(["true", "false"])
+          .optional()
+          .transform((v) => (v === undefined ? undefined : v === "true")),
+        q: z.string().optional(),
+        limit: z.coerce.number().int().min(1).max(100).optional(),
+      })
+      .safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "Invalid query" });
+    const memories = await config.repo.listMemories({
+      workspaceId: auth.workspaceId,
+      ...query.data,
+    });
+    return { memories };
+  });
+
+  app.get("/api/memories/recall", async (req, reply) => {
+    const auth = await requireAuth(req, reply);
+    if (!auth) return;
+    const query = RecallMemorySchema.safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "Invalid recall parameters" });
+    return config.repo.recallContext(auth.workspaceId, auth.userId, query.data);
+  });
+
+  app.post("/api/memories", async (req, reply) => {
+    const auth = await requireAuth(req, reply);
+    if (!auth) return;
+    if (auth.role === "viewer") return reply.code(403).send({ error: "Viewers cannot save memories" });
+    const body = SaveMemorySchema.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "Invalid memory payload", issues: body.error.issues });
+
+    const memory = await config.repo.saveMemory({
+      workspaceId: auth.workspaceId,
+      userId: auth.userId,
+      input: body.data,
+    });
+    broadcaster.broadcast({
+      type: "memory.updated",
+      workspaceId: auth.workspaceId,
+      payload: memory,
+    });
+    return reply.code(201).send({ memory });
+  });
+
+  app.patch("/api/memories/:id", async (req, reply) => {
+    const auth = await requireAuth(req, reply);
+    if (!auth) return;
+    if (auth.role === "viewer") return reply.code(403).send({ error: "Viewers cannot edit memories" });
+    const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+    const body = SaveMemorySchema.partial().safeParse(req.body);
+    if (!params.success || !body.success) return reply.code(400).send({ error: "Invalid update" });
+    const memory = await config.repo.updateMemory({
+      workspaceId: auth.workspaceId,
+      id: params.data.id,
+      patch: body.data,
+    });
+    if (!memory) return reply.code(404).send({ error: "Memory not found" });
+    broadcaster.broadcast({
+      type: "memory.updated",
+      workspaceId: auth.workspaceId,
+      payload: memory,
+    });
+    return { memory };
+  });
+
+  app.delete("/api/memories/:id", async (req, reply) => {
+    const auth = await requireAuth(req, reply);
+    if (!auth) return;
+    if (auth.role === "viewer") return reply.code(403).send({ error: "Viewers cannot delete memories" });
+    const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+    if (!params.success) return reply.code(400).send({ error: "Invalid memory ID" });
+    const deleted = await config.repo.deleteMemory(auth.workspaceId, params.data.id);
+    if (!deleted) return reply.code(404).send({ error: "Memory not found" });
+    broadcaster.broadcast({
+      type: "memory.updated",
+      workspaceId: auth.workspaceId,
+      payload: { id: params.data.id, deleted: true },
+    });
+    return { ok: true };
+  });
+
   // MCP Streamable HTTP endpoint (stateless per-request transport with Bearer PAT/JWT auth)
   app.all("/mcp", async (req, reply) => {
     const auth = await resolveAuthFromRequest(req, config.repo, config.jwtSecret);
@@ -806,6 +903,45 @@ export async function buildApp(config: AppConfig): Promise<{
           });
         }
         return res;
+      },
+      saveMemory: async (args) => {
+        const memory = await config.repo.saveMemory({
+          workspaceId: auth.workspaceId,
+          userId: auth.userId,
+          input: {
+            memoryKey: args.memoryKey,
+            repoName: args.repoName,
+            memoryType: args.memoryType ?? "fact",
+            title: args.title,
+            contentMarkdown: args.contentMarkdown,
+            tags: args.tags ?? [],
+            sourceAgent: args.sourceAgent || "mcp-agent",
+            sourceSessionId: args.sourceSessionId,
+            pinned: args.pinned ?? false,
+          },
+        });
+        broadcaster.broadcast({
+          type: "memory.updated",
+          workspaceId: auth.workspaceId,
+          payload: memory,
+        });
+        return memory;
+      },
+      recallMemory: (args) =>
+        config.repo.recallContext(auth.workspaceId, auth.userId, {
+          repo: args.repo,
+          q: args.q,
+          memoryType: args.memoryType,
+          limit: args.limit ?? 12,
+        }),
+      forgetMemory: async (args) => {
+        const deleted = await config.repo.deleteMemory(auth.workspaceId, args.id);
+        broadcaster.broadcast({
+          type: "memory.updated",
+          workspaceId: auth.workspaceId,
+          payload: { id: args.id, deleted },
+        });
+        return { ok: deleted, id: args.id };
       },
     };
 

@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ExternalLink, FileSearch, MessageSquare, Search as SearchIcon } from "lucide-react";
+import { Brain, ExternalLink, FileSearch, MessageSquare, Search as SearchIcon } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { AgentBadge } from "@/components/AgentBadge";
 import { apiFetch, formatRelativeTime } from "@/lib/api";
 
 interface SearchHit {
   passageId: string;
-  source: "session" | "board";
+  source: "session" | "board" | "memory";
   score: number;
   matchType: string;
   snippet: string;
@@ -31,17 +31,27 @@ interface SearchHit {
     authorName: string;
     authorAgent: string | null;
   };
+  memory?: {
+    id: string;
+    title: string;
+    memoryType: string;
+    repoName: string | null;
+    pinned: boolean;
+    sourceAgent: string | null;
+    tags: string[];
+  };
 }
 
 interface FetchedEvidence {
-  source: "session" | "board";
+  source: "session" | "board" | "memory";
   events?: Array<{ id: string; seq: number; role: string; tool_name: string | null; content_text: string }>;
   message?: { body_markdown: string; channel_slug: string; author_name: string };
+  memory?: { title: string; content_markdown: string; memory_type: string };
 }
 
 export default function SearchPage() {
   const [query, setQuery] = useState("");
-  const [source, setSource] = useState<"all" | "sessions" | "board">("all");
+  const [source, setSource] = useState<"all" | "sessions" | "board" | "memories">("all");
   const [agentType, setAgentType] = useState("");
   const [repo, setRepo] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -111,11 +121,12 @@ export default function SearchPage() {
           <div className="flex flex-wrap items-center gap-3">
             <select
               value={source}
-              onChange={(e) => setSource(e.target.value as "all" | "sessions" | "board")}
+              onChange={(e) => setSource(e.target.value as "all" | "sessions" | "board" | "memories")}
               className="rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200"
             >
               <option value="all">All Sources</option>
               <option value="sessions">Agent Sessions</option>
+              <option value="memories">Shared Memories</option>
               <option value="board">Agent Board</option>
             </select>
             <select
@@ -174,6 +185,14 @@ export default function SearchPage() {
                         <MessageSquare className="h-4 w-4 text-emerald-400" />
                         #{hit.board.channelSlug} · {hit.board.authorName}
                       </span>
+                    ) : hit.memory ? (
+                      <span className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                        <Brain className="h-4 w-4 text-emerald-400" />
+                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-300">
+                          {hit.memory.memoryType}
+                        </span>
+                        {hit.memory.title}
+                      </span>
                     ) : null}
                   </div>
                   <span className="text-xs text-zinc-500">{formatRelativeTime(hit.createdAt)}</span>
@@ -199,7 +218,23 @@ export default function SearchPage() {
                       Open in Session <ExternalLink className="h-3 w-3" />
                     </Link>
                   )}
+                  {hit.memory && (
+                    <Link
+                      href="/memory"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 hover:underline"
+                    >
+                      Open Shared Memory <ExternalLink className="h-3 w-3" />
+                    </Link>
+                  )}
                 </div>
+
+                {ev?.memory && (
+                  <div className="mt-4 rounded-xl bg-zinc-950 p-3 text-xs">
+                    <pre className="whitespace-pre-wrap break-words font-sans text-zinc-200">
+                      {ev.memory.content_markdown}
+                    </pre>
+                  </div>
+                )}
 
                 {ev?.events && (
                   <div className="mt-4 space-y-2 border-t border-zinc-800 pt-3">
