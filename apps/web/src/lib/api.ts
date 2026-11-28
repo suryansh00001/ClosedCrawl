@@ -27,11 +27,15 @@ export class ApiError extends Error {
 }
 
 export async function apiFetch<T = unknown>(path: string, init?: RequestInit): Promise<T> {
+  const defaultHeaders: Record<string, string> = {};
+  if (init?.body !== undefined && !(init.body instanceof FormData)) {
+    defaultHeaders["content-type"] = "application/json";
+  }
   const res = await fetch(path, {
     ...init,
     credentials: "include",
     headers: {
-      ...(init?.body instanceof FormData ? {} : { "content-type": "application/json" }),
+      ...defaultHeaders,
       ...(init?.headers ?? {}),
     },
   });

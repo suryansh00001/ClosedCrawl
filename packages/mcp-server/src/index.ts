@@ -282,11 +282,16 @@ export function createHttpMcpBackend(options: {
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
 
   async function request(path: string, init?: RequestInit): Promise<unknown> {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${options.token}`,
+    };
+    if (init?.body !== undefined) {
+      headers["content-type"] = "application/json";
+    }
     const res = await fetch(`${baseUrl}${path}`, {
       ...init,
       headers: {
-        authorization: `Bearer ${options.token}`,
-        "content-type": "application/json",
+        ...headers,
         ...(init?.headers ?? {}),
       },
     });

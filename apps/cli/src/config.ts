@@ -88,11 +88,16 @@ export async function apiRequest<T = unknown>(
   path: string,
   init?: RequestInit
 ): Promise<T> {
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${cfg.token}`,
+  };
+  if (init?.body !== undefined) {
+    headers["content-type"] = "application/json";
+  }
   const res = await fetch(`${cfg.serverUrl}${path}`, {
     ...init,
     headers: {
-      authorization: `Bearer ${cfg.token}`,
-      "content-type": "application/json",
+      ...headers,
       ...(init?.headers ?? {}),
     },
   });
